@@ -127,6 +127,7 @@
 		"zod": "^4.6.6"
 	},
 	"overrides": {
+		"cross-spawn": "7.1.0",
 		"jsdom": {
 			"lru-cache": "^11.2.7"
 		},
