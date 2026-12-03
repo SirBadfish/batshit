@@ -139,7 +139,13 @@
 		},
 		"body-parser": "^2.4.0",
 		"@vercel/nft": {
-			"glob": "^14.0.3"
+			"glob": {
+				".": "^14.0.3",
+				"minimatch": "^11.0.8"
+			}
+		},
+		"@mapbox/node-pre-gyp": {
+			"tar": "8.0.2"
 		},
 		"bits-ui": {
 			"runed": "^0.38.0"
