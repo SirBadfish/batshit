@@ -20,6 +20,11 @@ on:
     branches: [main]
   pull_request:
 
+# onnxruntime-node's install script downloads its optional CUDA provider from
+# api.nuget.org on Linux x64. CI uses the CPU binaries in the npm package.
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
