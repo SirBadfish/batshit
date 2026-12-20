@@ -73,7 +73,7 @@
 		"three": "^0.185.1",
 		"tsx": "^4.22.4",
 		"typescript": "^6.0.2",
-		"vite": "^8.1.6",
+		"vite": "~8.1.7",
 		"vitest": "^4.1.12"
 	},
 	"dependencies": {
@@ -127,7 +127,7 @@
 		"zod": "^4.6.6"
 	},
 	"overrides": {
-		"cross-spawn": "7.1.0",
+		"cross-spawn": "7.1.1",
 		"jsdom": {
 			"lru-cache": "^11.2.7"
 		},
