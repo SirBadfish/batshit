@@ -2568,8 +2568,8 @@ PATCH`
           <html>
             <body>
               <div class="result">
-                <a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com">Example</a>
-                <div class="result__snippet">Example snippet.</div>
+                <a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com">Example &amp; <b>title</b></a>
+                <div class="result__snippet">Example <span>snippet</span>.</div>
               </div>
             </body>
           </html>
@@ -2588,7 +2588,7 @@ PATCH`
     expect(result.provider).toBe('duckduckgo-html')
     expect(result.providerFallbackReason).toMatch(/exa api key is not configured/i)
     expect(result.providerRequested).toBe('exa')
-    expect(result.results?.[0]?.url).toBe('https://example.com')
+    expect(result.results).toEqual([{ title: 'Example & title', url: 'https://example.com', snippet: 'Example snippet.' }])
     fetchSpy.mockRestore()
   })
 

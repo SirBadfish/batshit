@@ -1,10 +1,12 @@
-import { load, type CheerioAPI } from 'cheerio'
+import { hasChildren, isTag, isText, type AnyNode, type Element } from 'domhandler'
+import { textContent } from 'domutils'
+import { readVoiceHtml, type VoiceHtmlQuery, type VoiceHtmlSelection } from './builtinVoiceCatalogHtml'
 import { lexer, type Token, type Tokens } from 'marked'
 import type { BuiltinVoiceLane } from '$lib/types/builtinVoiceCatalog'
 import { VoiceDocumentError, voiceSourceCodeId, voiceSourceIdentity, voiceSourceSection, voiceSourceTable } from './builtinVoiceCatalogDocuments'
 
 export type VoiceInventoryModel = Readonly<{ modelId: string; lane: BuiltinVoiceLane; release?: 'deprecated'; shutdownAt?: string }>
-type Scope = ReturnType<CheerioAPI>
+type Scope = VoiceHtmlSelection
 const refuse = (): never => { throw new VoiceDocumentError('structure') }
 const plain = (value: string) => value.trim().replace(/\s+/gu, ' ')
 const within = (scope: Scope, selector: string) => scope.filter(selector).add(scope.find(selector))
@@ -13,9 +15,9 @@ const within = (scope: Scope, selector: string) => scope.filter(selector).add(sc
 function bounded(body: string): void {
   if (Buffer.byteLength(body, 'utf8') > 2 * 1024 * 1024 || !body.isWellFormed() || body.includes('\0')) refuse()
 }
-function html(body: string, selector: string): { $: CheerioAPI; root: Scope } {
+function html(body: string, selector: string): { $: VoiceHtmlQuery; root: Scope } {
   bounded(body)
-  const $ = load(body), root = $(selector)
+  const $ = readVoiceHtml(body), root = $(selector)
   if (root.length !== 1) return refuse()
   root.find('script,style,nav,header,footer,aside,template').remove()
   return { $, root }
@@ -25,23 +27,23 @@ function section(root: Scope, id: string, level: 2 | 3): Scope {
   if (heading.length !== 1) return refuse()
   return heading.nextUntil(level === 2 ? 'h1,h2' : 'h1,h2,h3')
 }
-function matchingTables($: CheerioAPI, scope: Scope, headers: readonly string[]) {
+function matchingTables($: VoiceHtmlQuery, scope: Scope, headers: readonly string[]) {
   return within(scope, 'table').toArray().filter(node => {
     const cells = $(node).find('tr').first().find('th,td').toArray().map(cell => plain($(cell).text()))
     return cells.join('\0') === headers.join('\0')
   })
 }
-function table($: CheerioAPI, scope: Scope, headers: readonly string[]): Scope[] {
+function table($: VoiceHtmlQuery, scope: Scope, headers: readonly string[]): Scope[] {
   const tables = matchingTables($, scope, headers)
   if (tables.length !== 1) return refuse()
   const rows = $(tables[0]).find('tr').toArray().slice(1)
   if (!rows.length || rows.length > 1000 || rows.some(row => $(row).children('th,td').length !== headers.length)) return refuse()
   return rows.map(row => $(row).children('th,td'))
 }
-function code($: CheerioAPI, scope: Scope): string {
+function code($: VoiceHtmlQuery, scope: Scope): string {
   const codes = within(scope, 'code')
   if (codes.length !== 1) return refuse()
-  return voiceSourceIdentity($(codes[0]).text())
+  return voiceSourceIdentity(codes.text())
 }
 function models(values: VoiceInventoryModel[]): VoiceInventoryModel[] {
   if (!values.length || values.length > 1000 || new Set(values.map(value => JSON.stringify([value.lane, value.modelId]))).size !== values.length) return refuse()
@@ -49,6 +51,22 @@ function models(values: VoiceInventoryModel[]): VoiceInventoryModel[] {
 }
 const isHtml = (body: string) => /^\s*</u.test(body)
 const markdownLinkText = (cell: string) => cell.trim().replace(/^\[([^\]]+)\]\([^\s)]+\)$/u, '$1')
+
+/** Read a notice's text with literal backticks around its marked-up model names. */
+function inlineCodeText(paragraph: Element): string {
+  const pending: AnyNode[] = [paragraph]
+  const text: string[] = []
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (isText(node)) {
+      text.push(node.data)
+    } else if (isTag(node) && node.name === 'code') {
+      text.push('`', textContent(node), '`')
+    } else if (hasChildren(node)) {
+      for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i])
+    }
+  }
+  return text.join('')
+}
 
 /** A named notice's calendar date is warning metadata, never an automatic removal deadline. */
 export function inspectOpenaiVoiceDeprecations(body: string, task: 'speech' | 'transcribe'): VoiceInventoryModel[] {
@@ -64,11 +82,7 @@ export function inspectOpenaiVoiceDeprecations(body: string, task: 'speech' | 't
       const children = root.children(), end = children.toArray().findIndex(node => 'name' in node && /^h[2-6]$/u.test(node.name))
       scope = children.slice(0, end < 0 ? undefined : end)
     }
-    paragraphs = within(scope, 'p').toArray().map(node => {
-      const paragraph = $(node).clone()
-      paragraph.find('code').each((_, code) => { $(code).replaceWith($('<span>').text('`'+$(code).text()+'`')) })
-      return plain(paragraph.text())
-    })
+    paragraphs = within(scope, 'p').toArray().map(node => plain(inlineCodeText(node)))
   } else {
     let tokens: Token[] = lexer(body)
     if (task === 'transcribe') {

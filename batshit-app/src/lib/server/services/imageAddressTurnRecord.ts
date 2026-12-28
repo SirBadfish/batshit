@@ -5,8 +5,7 @@
  * stored decisions; it builds the turn's record (`imageAddressOrigin.ts`) and decides every picture
  * address of the saved reply text. Pure apart from the reply parser; no Redis here.
  */
-import * as cheerio from 'cheerio'
-import { parseMessageContent } from '$lib/utils/messageFormatter'
+import { parseMessageContent, parseReplyTag } from '$lib/utils/messageFormatter'
 import {
   buildImageAddressRecord,
   classifyImageAddressOrigins,
@@ -25,17 +24,12 @@ import type {
 import { classifyImageSource, type ImageSourceContext } from '$lib/utils/imageSource'
 import type { CompiledAddressSources } from '$lib/services/databaseRedis.server'
 
-const CHEERIO_OPTIONS = { xml: { xmlMode: false, decodeEntities: true } } as const
-
 /**
- * The one entity-decoding step for an address token of the record: the reply parser's own decoding
- * of an attribute value (Cheerio, as `messageFormatter.ts` loads a tag), so a record address and a
- * reply address are decoded alike.
+ * Decode an address token once, using the same HTML attribute rules as the reply parser.
  */
 export function decodeAddressToken(token: string): string {
   if (!token.includes('&')) return token
-  const $ = cheerio.load(`<root><img src="${token.replace(/"/g, '&quot;')}"></root>`, CHEERIO_OPTIONS)
-  return $('img').attr('src') ?? ''
+  return parseReplyTag(`<img src="${token.replace(/"/g, '&quot;')}">`, 'img')?.attribs.src ?? ''
 }
 
 /**

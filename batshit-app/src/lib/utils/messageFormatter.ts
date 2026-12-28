@@ -1,5 +1,9 @@
 // Message parsing utilities - simplified after embedded zip architecture
-import * as cheerio from 'cheerio'
+import { selectOne } from 'css-select'
+import { render } from 'dom-serializer'
+import { isTag, type AnyNode, type Element } from 'domhandler'
+import { findOne, getAttributeValue, textContent as elementText } from 'domutils'
+import { parseDocument } from 'htmlparser2'
 import { logger } from '$lib/utils/logger'
 import { processIntermediateSteps } from './toolResultProcessor'
 import { stripZipControlBlocks } from './zipControl'
@@ -13,7 +17,7 @@ import {
   scanZipReferences,
   stripTrustedClipReferenceSyntax
 } from '$lib/utils/zipReferenceSafety'
-import { decodeStructuredTextContent } from './htmlEntities'
+import { decodeStructuredTextContent, escapeAttributeValue } from './htmlEntities'
 import { STRUCTURED_TAG_PRESENT, findStructuredElements, type StructuredElement } from './structuredTagScan'
 import { projectRemovedTextRanges, type TextRange } from './hydratedTextRanges'
 
@@ -166,12 +170,16 @@ function expandEmbeddedZipRefsInSegments(
   return expanded
 }
 
-const CHEERIO_OPTIONS = {
-  xml: {
+/** Parse one reply tag with the HTML rules that preserve Batshit’s custom `<image>` element. */
+export function parseReplyTag(source: string, name: string): Element | null {
+  const document = parseDocument(`<root>${source}</root>`, {
     xmlMode: false,
+    decodeEntities: true,
     recognizeSelfClosing: true
-  }
-} as const
+  })
+  const root = findOne(element => element.name === 'root', document.children, false)
+  return root ? findOne(element => element.name === name, root.children) : null
+}
 
 type XmlSegment = {
   type: string
@@ -184,18 +192,64 @@ type XmlSegment = {
   toolName?: string
 }
 
-function readXmlElement($: cheerio.CheerioAPI, elem: any, name: string): XmlSegment | null {
-  const $elem = $(elem)
+// These cards display the serialized text, including the original XML encoder's
+// hex spelling for dollar signs and non-ASCII characters. Never rewrite numeric
+// references across the whole result: literal references in raw text must survive.
+function encodeCardValue(value: string): string {
+  return escapeAttributeValue(value)
+    .replace(/'/g, '&apos;')
+    .replace(/[$\u0080-\u{10ffff}]/gu, char => `&#x${char.codePointAt(0)!.toString(16)};`)
+}
+
+const rawTextTags = new Set(['style', 'script', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext', 'noscript'])
+const htmlIntegrationPoints = new Set(['mi', 'mo', 'mn', 'ms', 'mtext', 'annotation-xml', 'foreignobject', 'desc', 'title'])
+
+function serializeStructuredText(element: Element): string {
+  // Use a private tree and an explicit stack so deeply nested output stays safe.
+  const root = element.cloneNode(false)
+  const stack = [{ source: element, target: root, foreign: false }]
+  while (stack.length) {
+    const { source, target, foreign } = stack.pop()!
+    const raw = !foreign && rawTextTags.has(source.name)
+    const inheritForeign = foreign && !htmlIntegrationPoints.has(source.name)
+    for (const child of source.children) {
+      if (isTag(child)) {
+        const copy = child.cloneNode(false)
+        for (const [key, value] of Object.entries(child.attribs)) {
+          copy.attribs[key] = encodeCardValue(value)
+        }
+        copy.parent = target
+        target.children.push(copy)
+        stack.push({
+          source: child, target: copy,
+          foreign: inheritForeign || child.name === 'svg' || child.name === 'math'
+        })
+      } else if (child.type === 'text' && !raw) {
+        const copy = child.cloneNode(false)
+        copy.data = encodeCardValue(child.data)
+        target.children.push(copy)
+      } else {
+        target.children.push(child)
+      }
+    }
+  }
+  // Only this copy has already escaped every normal text and attribute value.
+  // The result goes through the shared text decoder, never into an HTML sink.
+  return render(root.children, { encodeEntities: false })
+}
+
+function readXmlElement(element: Element, name: string): XmlSegment | null {
+  const attribute = (name: string) => getAttributeValue(element, name)
   switch (name) {
     case 'terminal': { // Terminal blocks
-      // Use html() so escaped code-like output can round-trip through XML wrappers.
-      const rawContent = $elem.html() || ''
+      // Serialize child markup so escaped code-like output round-trips.
+      const rawContent = serializeStructuredText(element)
       const textContent = decodeStructuredTextContent(rawContent)
       
       // Capture all attributes including data-zip-id
       const attrs: any = {}
-      if ($elem.attr('data-zip-id')) attrs['data-zip-id'] = $elem.attr('data-zip-id')
-      if ($elem.attr('data-zip-type')) attrs['data-zip-type'] = $elem.attr('data-zip-type')
+      if (attribute('data-zip-id')) attrs['data-zip-id'] = attribute('data-zip-id')
+      if (attribute('data-zip-type')) attrs['data-zip-type'] = attribute('data-zip-type')
       
       return {
         type: 'terminal',
@@ -204,17 +258,17 @@ function readXmlElement($: cheerio.CheerioAPI, elem: any, name: string): XmlSegm
       }
     }
     case 'diff': { // Diff blocks
-      // Use html() so diff lines containing angle brackets survive parsing.
-      const rawContent = $elem.html() || ''
+      // Serialize child markup so diff lines containing angle brackets survive parsing.
+      const rawContent = serializeStructuredText(element)
       const textContent = decodeStructuredTextContent(rawContent)
       
       // Capture all attributes including tool metadata and zip data
-      const attrs: any = { path: $elem.attr('path') || $elem.attr('file') }
-      if ($elem.attr('data-tool-name')) attrs['data-tool-name'] = $elem.attr('data-tool-name')
-      if ($elem.attr('data-filename')) attrs['data-filename'] = $elem.attr('data-filename')
-      if ($elem.attr('data-line-count')) attrs['data-line-count'] = $elem.attr('data-line-count')
-      if ($elem.attr('data-zip-id')) attrs['data-zip-id'] = $elem.attr('data-zip-id')
-      if ($elem.attr('data-zip-type')) attrs['data-zip-type'] = $elem.attr('data-zip-type')
+      const attrs: any = { path: attribute('path') || attribute('file') }
+      if (attribute('data-tool-name')) attrs['data-tool-name'] = attribute('data-tool-name')
+      if (attribute('data-filename')) attrs['data-filename'] = attribute('data-filename')
+      if (attribute('data-line-count')) attrs['data-line-count'] = attribute('data-line-count')
+      if (attribute('data-zip-id')) attrs['data-zip-id'] = attribute('data-zip-id')
+      if (attribute('data-zip-type')) attrs['data-zip-type'] = attribute('data-zip-type')
       
       return {
         type: 'diff',
@@ -224,32 +278,32 @@ function readXmlElement($: cheerio.CheerioAPI, elem: any, name: string): XmlSegm
     }
     case 'error': { // Error blocks
       // Capture all attributes including data-zip-id
-      const attrs: any = { title: $elem.attr('title') || 'Error' }
-      if ($elem.attr('data-zip-id')) attrs['data-zip-id'] = $elem.attr('data-zip-id')
-      if ($elem.attr('data-zip-type')) attrs['data-zip-type'] = $elem.attr('data-zip-type')
+      const attrs: any = { title: attribute('title') || 'Error' }
+      if (attribute('data-zip-id')) attrs['data-zip-id'] = attribute('data-zip-id')
+      if (attribute('data-zip-type')) attrs['data-zip-type'] = attribute('data-zip-type')
       
       return {
         type: 'error',
-        content: $elem.text(),
+        content: elementText(element),
         attrs
       }
     }
     case 'image': { // Image blocks - handle custom <image> tags
-      const srcAttr = $elem.attr('src')
-      const altAttr = $elem.attr('alt')
-      const textContent = ($elem.text() || '').trim()
+      const srcAttr = attribute('src')
+      const altAttr = attribute('alt')
+      const textContent = elementText(element).trim()
       const resolvedSrc = srcAttr || textContent
 
       if (resolvedSrc) {
         const attrs: any = {
           alt: altAttr || 'Image',
-          title: $elem.attr('title') || '',
+          title: attribute('title') || '',
           src: resolvedSrc,
-          width: $elem.attr('width'),
-          height: $elem.attr('height')
+          width: attribute('width'),
+          height: attribute('height')
         }
-        if ($elem.attr('data-zip-id')) attrs['data-zip-id'] = $elem.attr('data-zip-id')
-        if ($elem.attr('data-zip-type')) attrs['data-zip-type'] = $elem.attr('data-zip-type')
+        if (attribute('data-zip-id')) attrs['data-zip-id'] = attribute('data-zip-id')
+        if (attribute('data-zip-type')) attrs['data-zip-type'] = attribute('data-zip-type')
 
         return {
           type: 'image',
@@ -261,8 +315,8 @@ function readXmlElement($: cheerio.CheerioAPI, elem: any, name: string): XmlSegm
     }
     case 'img': { // Image blocks - handle standard HTML <img> tags
       // Get src from attribute (standard HTML)
-      const srcAttr = $elem.attr('src')
-      const altAttr = $elem.attr('alt')
+      const srcAttr = attribute('src')
+      const altAttr = attribute('alt')
       
       logger.debug('[messageFormatter] Processing img tag:', {
         src: srcAttr?.substring(0, 100),
@@ -274,13 +328,13 @@ function readXmlElement($: cheerio.CheerioAPI, elem: any, name: string): XmlSegm
         // Capture all attributes
         const attrs: any = {
           alt: altAttr || 'Image',
-          title: $elem.attr('title') || '',
+          title: attribute('title') || '',
           src: srcAttr,
-          width: $elem.attr('width'),
-          height: $elem.attr('height')
+          width: attribute('width'),
+          height: attribute('height')
         }
-        if ($elem.attr('data-zip-id')) attrs['data-zip-id'] = $elem.attr('data-zip-id')
-        if ($elem.attr('data-zip-type')) attrs['data-zip-type'] = $elem.attr('data-zip-type')
+        if (attribute('data-zip-id')) attrs['data-zip-id'] = attribute('data-zip-id')
+        if (attribute('data-zip-type')) attrs['data-zip-type'] = attribute('data-zip-type')
         
         return {
           type: 'image',
@@ -292,16 +346,16 @@ function readXmlElement($: cheerio.CheerioAPI, elem: any, name: string): XmlSegm
     }
     case 'file': { // File blocks
       // Get file content - could be URL or base64
-      const rawContent = $elem.html() || $elem.text() || ''
+      const rawContent = serializeStructuredText(element) || elementText(element)
       const textContent = decodeStructuredTextContent(rawContent).trim()
       
       // Capture all attributes
       const attrs: any = {
-        path: $elem.attr('path') || $elem.attr('filename') || 'file',
-        type: $elem.attr('type') || 'application/octet-stream'
+        path: attribute('path') || attribute('filename') || 'file',
+        type: attribute('type') || 'application/octet-stream'
       }
-      if ($elem.attr('data-zip-id')) attrs['data-zip-id'] = $elem.attr('data-zip-id')
-      if ($elem.attr('data-zip-type')) attrs['data-zip-type'] = $elem.attr('data-zip-type')
+      if (attribute('data-zip-id')) attrs['data-zip-id'] = attribute('data-zip-id')
+      if (attribute('data-zip-type')) attrs['data-zip-type'] = attribute('data-zip-type')
       
       return {
         type: 'file',
@@ -311,20 +365,18 @@ function readXmlElement($: cheerio.CheerioAPI, elem: any, name: string): XmlSegm
     }
     case 'cool_tool': { // Cool tool blocks - JSON payload lives inside the element (script or text)
       // Check if this is a pending Cool Tool (waiting for execution)
-      const isPending = $elem.attr('pending') === 'true'
-      const toolId = $elem.attr('tool-id') || ''
-      const toolName = $elem.attr('tool-name') || 'unknown'
+      const isPending = attribute('pending') === 'true'
+      const toolId = attribute('tool-id') || ''
+      const toolName = attribute('tool-name') || 'unknown'
 
       // Fail fast if legacy attribute payload sneaks back in
-      if ($elem.attr('data')) {
+      if (attribute('data')) {
         throw new Error('[messageFormatter] cool_tool payload must be inline JSON script, not data attribute')
       }
 
       // Pull JSON payload from child <script class="cool-tool-payload"> or from text
-      const scriptNode = $elem.find('script.cool-tool-payload').first()
-      const rawPayload = scriptNode.length
-        ? scriptNode.text()
-        : $elem.text()
+      const scriptNode = selectOne<AnyNode, Element>('script.cool-tool-payload', element)
+      const rawPayload = elementText(scriptNode ?? element)
 
       let toolData: any = {}
       let parseError: string | null = null
@@ -359,7 +411,7 @@ function readXmlElement($: cheerio.CheerioAPI, elem: any, name: string): XmlSegm
         }
       }
 
-      const zipId = $elem.attr('data-zip-id')
+      const zipId = attribute('data-zip-id')
       const treatAsPending = isPending || parseError !== null
 
       if (parseError && shouldWarn) {
@@ -383,7 +435,7 @@ function readXmlElement($: cheerio.CheerioAPI, elem: any, name: string): XmlSegm
           parseError: parseError || undefined,
           attrs: {
             'data-zip-id': zipId,
-            'data-zip-type': $elem.attr('data-zip-type')
+            'data-zip-type': attribute('data-zip-type')
           }
         }
       } else {
@@ -396,7 +448,7 @@ function readXmlElement($: cheerio.CheerioAPI, elem: any, name: string): XmlSegm
           toolData,
           attrs: {
             'data-zip-id': zipId,
-            'data-zip-type': $elem.attr('data-zip-type')
+            'data-zip-type': attribute('data-zip-type')
           }
         }
       }
@@ -516,10 +568,8 @@ function toMessageSegment(xmlSegment: XmlSegment): MessageSegment | null {
 }
 
 /**
- * An Error card's tag as Cheerio should read it. Its words may hold a `</error>` inside their own
- * fence (BL-779 d: the block does not end there), which Cheerio would read as the end of the
- * element, cutting the card and losing the words after it; so those are given to Cheerio escaped,
- * and it hands them back as written.
+ * An Error card can hold a literal `</error>` in a fence (BL-779 d). Escape the inner close
+ * tag for the HTML parser so it returns the card's whole text, including the literal tag.
  */
 function errorElementSource(content: string, element: StructuredElement & { openEnd: number }): string {
   const closeStart = element.end - '</error>'.length
@@ -527,7 +577,7 @@ function errorElementSource(content: string, element: StructuredElement & { open
   return content.substring(element.start, element.openEnd) + words + content.substring(closeStart, element.end)
 }
 
-/** The card for one structured tag of `content`, read by Cheerio from that tag's own text alone. */
+/** The card for one structured tag of `content`, parsed from that tag's own text alone. */
 function readStructuredElement(content: string, element: StructuredElement): MessageSegment | null {
   const source =
     element.srcFromNextLine !== undefined && element.openEnd !== undefined
@@ -535,13 +585,12 @@ function readStructuredElement(content: string, element: StructuredElement): Mes
       : element.name === 'error' && element.openEnd !== undefined
         ? errorElementSource(content, { ...element, openEnd: element.openEnd })
         : content.substring(element.start, element.end)
-  const $ = cheerio.load(`<root>${source}</root>`, CHEERIO_OPTIONS)
-  const elem = $('root').find(element.name).first()
-  if (elem.length === 0) return null
+  const node = parseReplyTag(source, element.name)
+  if (!node) return null
   if (element.srcFromNextLine !== undefined && element.openEnd !== undefined) {
-    elem.attr('src', element.srcFromNextLine)
+    node.attribs.src = element.srcFromNextLine
   }
-  const xmlSegment = readXmlElement($, elem.get(0), element.name)
+  const xmlSegment = readXmlElement(node, element.name)
   return xmlSegment ? toMessageSegment(xmlSegment) : null
 }
 

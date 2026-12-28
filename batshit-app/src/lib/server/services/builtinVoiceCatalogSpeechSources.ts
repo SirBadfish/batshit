@@ -1,5 +1,5 @@
 import { lexer, type Tokens } from 'marked'
-import { load } from 'cheerio'
+import { readVoiceHtml } from './builtinVoiceCatalogHtml'
 import { createHash } from 'node:crypto'
 import { inspectCartesiaVoiceDocument, parseVoiceYaml, voiceSourceSection, voiceSourceTable, voiceSourceCodeId, voiceSourceHtmlProjection } from './builtinVoiceCatalogDocuments'
 import { inspectVoiceOperationContract } from './builtinVoiceCatalogContract'
@@ -39,7 +39,7 @@ const acceptedScopes = {
   elevenV4: '4b4611a348390ab646cf9d4da61c9850569a77a84a32bd2296ff5de7f30ad5fb'
 } as const
 function stepCookbookScopes(body: string) {
-  const $ = load(body), root = $('main article')
+  const $ = readVoiceHtml(body), root = $('main article')
   if (root.length !== 1) throw new Error('source-incomplete')
   root.find('script,style,nav,header,footer,aside,template').remove()
   const section = (id: string) => {
@@ -52,7 +52,7 @@ function stepCookbookScopes(body: string) {
 }
 function elevenV4Scope(body: string) {
   const faq = voiceSourceSection(body, 'FAQ')
-  const $ = load(`<table>${faq}</table>`), candidates = $('td').filter((_, node) => $(node).text().includes('#### What is Eleven v4?'))
+  const $ = readVoiceHtml(`<table>${faq}</table>`), candidates = $('td').filter((_, node) => $(node).text().includes('#### What is Eleven v4?'))
   if (candidates.length !== 1) throw new Error('source-incomplete')
   candidates.find('script,style,nav,header,footer,aside,template').remove()
   return voiceSourceHtmlProjection(candidates.toArray())
@@ -160,7 +160,7 @@ export function inspectStep3Source(apiBody: string, cookbookBody: string): boole
     if (![apiBody, cookbookBody].every(bounded)) return false
     if (!scopesMatch(speechSourceScopeFingerprints({ stepApi: apiBody, stepCookbook: cookbookBody }))) return false
     const endpoint = voiceSourceSection(apiBody, 'Endpoint'), request = voiceSourceSection(apiBody, 'Request body'), response = voiceSourceSection(apiBody, 'Response')
-    const $ = load(cookbookBody), root = $('main article')
+    const $ = readVoiceHtml(cookbookBody), root = $('main article')
     if (root.length !== 1) return false
     root.find('script,style,nav,header,footer,aside,template').remove()
     const text = root.text().replace(/\s+/g, ' ')

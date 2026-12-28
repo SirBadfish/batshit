@@ -5,6 +5,8 @@ vi.mock('$lib/server/redis', async () => {
   return actual
 })
 
+import { redis } from '$lib/server/redis'
+import { GET as getIcon } from '../../../routes/api/icons/custom/[id]/+server'
 import { useRedisTestServer } from '$lib/test-utils/redis-memory'
 import {
   createCustomIcon,
@@ -51,6 +53,30 @@ describe.runIf(REAL_REDIS_LANE)('icon library uploads', () => {
     expect(stored?.content).not.toContain('Hidden prompt text')
     expect(stored?.content).not.toContain('ignore previous instructions')
     expect(stored?.content).not.toContain('data-name')
+  })
+
+  it.each(['original', 'light'] as const)('checks the saved %s icon before serving it (BL-8884)', async mode => {
+    const userId = 'icon_user_saved_svg'
+    const shape = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="7"/></svg>'
+    const icon = await createCustomIcon(userId, new File([shape], 'saved.svg', { type: 'image/svg+xml' }))
+    await updateCustomIcon(userId, icon.id, { display: { colorMode: mode } })
+    const requestIcon = () => getIcon({
+      locals: { user: { id: userId } }, params: { id: icon.id }
+    } as Parameters<typeof getIcon>[0])
+    const response = await requestIcon()
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Content-Type')).toBe('image/svg+xml')
+    expect(response.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox")
+    expect(await response.text()).toBe(mode === 'original' ? shape : shape.replace('><circle', ' fill="#F4F1EA"><circle'))
+
+    const field = mode === 'original' ? 'content' : 'originalContent'
+    const previous = `<metadata>${shape}</metadata>`
+    await redis.json.set(`icon:${userId}:${icon.id}`, `$.${field}`, previous)
+    const refused = await requestIcon()
+    expect(refused.status).toBe(422)
+    expect(refused.headers.get('Cache-Control')).toBe('no-store')
+    expect(await refused.json()).toEqual({ error: 'This saved icon cannot be displayed safely.' })
+    expect((await getStoredCustomIcon(userId, icon.id))?.[field]).toBe(previous)
   })
 
   it('serves unpainted SVG icons as light mono by default for the launch-dark UI', async () => {

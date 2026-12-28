@@ -1,6 +1,6 @@
 import { isAlias, isCollection, isPair, isScalar, parseDocument } from 'yaml'
 import { lexer, type Tokens } from 'marked'
-import { load } from 'cheerio'
+import { readVoiceHtml } from './builtinVoiceCatalogHtml'
 import { inspectVoiceOperationContract } from './builtinVoiceCatalogContract'
 
 /** Finite document selectors only. No scripts, MDX, links, tags or remote refs execute. */
@@ -54,7 +54,7 @@ export function voiceSourceCodeId(cell: string): string {
 }
 /** HTML is read as a document, never run. Only the designated article's tables/code survive. */
 export function voiceSourceHtml(body: string, selector: string): { text: string; tables: string[][][]; code: string[] } {
-  const $ = load(body), root = $(selector)
+  const $ = readVoiceHtml(body), root = $(selector)
   if (root.length !== 1) return refuse()
   root.find('script,style,nav,header,footer,aside,template').remove()
   const tables = root.find('table').toArray().map(table => $(table).find('tr').toArray().map(tr => $(tr).find('th,td').toArray().map(cell => $(cell).text().trim())))
