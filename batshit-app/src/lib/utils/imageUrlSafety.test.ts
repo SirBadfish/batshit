@@ -5,7 +5,7 @@ import { isOpenableFailedImageUrl, isUnsupportedImageScheme } from './imageUrlSa
 const baseUrl = 'http://127.0.0.1:18947/chat'
 
 describe('ImageRenderer URL safety', () => {
-  it.each(['&#9;', '&#10;', '&#13;', '&#x09;', '&Tab;'])('rejects a script scheme after Cheerio decodes %s', (entity) => {
+  it.each(['&#9;', '&#10;', '&#13;', '&#x09;', '&Tab;'])('rejects a script scheme after the reply parser decodes %s', (entity) => {
     const segments = parseMessageContent(
       `<image src="java${entity}script:document.body.textContent=1" alt="probe" />`,
       'assistant'

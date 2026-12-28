@@ -1,17 +1,17 @@
 import { createHash } from 'node:crypto'
-import { load, type CheerioAPI } from 'cheerio'
+import { readVoiceHtml, type VoiceHtmlQuery, type VoiceHtmlSelection } from './builtinVoiceCatalogHtml'
 import { QWEN_AUDIO_TTS_MODELS } from '$lib/data/qwenAudioTts'
 import { GEMINI_38_TTS_MODELS } from './gemini38Tts'
 import { inspectGoogleVoiceInventory } from './builtinVoiceCatalogInventory'
 import { voiceSourceHtmlProjection } from './builtinVoiceCatalogDocuments'
 
-type Scope = ReturnType<CheerioAPI>
+type Scope = VoiceHtmlSelection
 const normalized = (value: string) => value.replace(/\s+/gu, ' ').trim()
 const digest = (value: string) => createHash('sha256').update(normalized(value)).digest('hex')
 const refuse = (): never => { throw new Error('source-incomplete') }
 function document(body: string, rootSelector: string) {
   if (Buffer.byteLength(body, 'utf8') > 2 * 1024 * 1024 || !body.isWellFormed() || body.includes('\0')) refuse()
-  const $ = load(body), root = $(rootSelector).filter((_, node) => $(node).parents(rootSelector).length === 0)
+  const $ = readVoiceHtml(body), root = $(rootSelector).filter((_, node) => !$(node).hasAncestor(rootSelector))
   if (root.length !== 1) refuse()
   root.find('script,style,nav,header,footer,aside,template').remove()
   return { $, root }
@@ -52,7 +52,7 @@ export function googleQwenScopeProjections(input: { google: string; models: stri
   return output
 }
 
-function googleContradiction($: CheerioAPI, root: Scope): boolean {
+function googleContradiction($: VoiceHtmlQuery, root: Scope): boolean {
   const formats = section(root, 'audio-output-formats', 2)
   const tables = formats.filter('table').add(formats.find('table')).filter((_, table) => {
     const header = $(table).find('tr').first().find('th,td').toArray().map(cell => normalized($(cell).text()))
@@ -80,7 +80,7 @@ function googleContradiction($: CheerioAPI, root: Scope): boolean {
   return false
 }
 
-function qwenContradiction($: CheerioAPI, root: Scope): boolean {
+function qwenContradiction($: VoiceHtmlQuery, root: Scope): boolean {
   const endpoints = section(root, 'endpoint', 2)
   for (const [region, expected] of [
     ['china-beijing', 'https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer'],

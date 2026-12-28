@@ -1,3 +1,4 @@
+import { apiError } from '$lib/server/services/apiResponses'
 import { redis } from '$lib/server/redis'
 import type {
   CustomIconDisplaySettings,
@@ -340,16 +341,31 @@ export async function updateIconLibraryPrefs(userId: string, prefs: unknown): Pr
 }
 
 export function renderStoredIcon(record: StoredCustomIconRecord) {
-  const sourceContent = record.originalContent ?? record.content
-  const paint = record.mimeType === SVG_MIME ? resolveDisplayPaint(record) : null
-  const body =
-    record.encoding === 'base64'
-      ? Buffer.from(record.content, 'base64')
-      : paint
-        ? applySvgPaintColor(sourceContent, paint.color, { force: paint.force })
-        : record.content
+  const unreadable = () => apiError('This saved icon cannot be displayed safely.', 422, {
+    headers: { 'Cache-Control': 'no-store' }
+  })
+  let body: string | Buffer<ArrayBuffer>
+  if (record.mimeType === SVG_MIME && record.encoding === 'utf8') {
+    // Older saved icons may predate the current checks. Validate the actual
+    // source for this display mode without changing the saved record.
+    const paint = resolveDisplayPaint(record)
+    const source = paint ? record.originalContent ?? record.content : record.content
+    if (typeof source !== 'string') return unreadable()
+    try {
+      const svg = sanitizeIconSvg(source)
+      body = paint ? applySvgPaintColor(svg, paint.color, { force: paint.force }) : svg
+    } catch (err) {
+      if (err instanceof IconLibraryError) return unreadable()
+      throw err
+    }
+  } else if (record.mimeType === PNG_MIME && record.encoding === 'base64') {
+    body = Buffer.from(record.content, 'base64')
+  } else {
+    return unreadable()
+  }
   return new Response(body, {
     headers: {
+      ...(record.mimeType === SVG_MIME ? { 'Content-Security-Policy': "default-src 'none'; sandbox" } : {}),
       'Content-Type': record.mimeType,
       'Cache-Control': 'private, max-age=3600',
       'X-Content-Type-Options': 'nosniff'

@@ -1,4 +1,7 @@
-import { load } from 'cheerio'
+import { render } from 'dom-serializer'
+import { isTag, type Element } from 'domhandler'
+import { findAll, removeElement } from 'domutils'
+import { parseDocument } from 'htmlparser2'
 
 import { IconLibraryError } from './iconLibraryErrors'
 
@@ -108,16 +111,6 @@ function assertNoUnsafeSvgText(svgText: string) {
   }
 }
 
-function removeComments($: ReturnType<typeof load>) {
-  $('*')
-    .contents()
-    .each((_, node) => {
-      if (node.type === 'comment') {
-        $(node).remove()
-      }
-    })
-}
-
 function assertSafeAttributeValue(attrName: string, attrValue: string) {
   const trimmed = attrValue.trim()
   const lowered = trimmed.toLowerCase()
@@ -138,41 +131,44 @@ function assertSafeAttributeValue(attrName: string, attrValue: string) {
 export function sanitizeIconSvg(svgText: string) {
   assertNoUnsafeSvgText(svgText)
 
-  const $ = load(svgText, { xmlMode: true })
-  const svg = $('svg').first()
-  if (svg.length === 0) {
+  const document = parseDocument(svgText, { xmlMode: true })
+  // The element we return must also be the sole document element we check.
+  const roots = document.children.filter(isTag)
+  const svg = roots[0]
+  if (roots.length !== 1 || svg?.name !== 'svg') {
     throw new IconLibraryError('SVG icon uploads must contain an <svg> root element')
   }
 
-  removeComments($)
-  for (const tagName of STRIPPED_TEXT_TAGS) {
-    $(tagName).remove()
+  // These nodes bypass the element allowlist and serialize verbatim. Inspect the
+  // entire icon before stripping metadata, leaving the document prolog outside.
+  for (const element of findAll(() => true, [svg])) {
+    if (element.children.some(child => child.type === 'directive' || child.type === 'cdata')) {
+      throw new IconLibraryError('SVG icon uploads cannot include directives or CDATA')
+    }
   }
 
-  $('*').each((_, element) => {
-    const node = element as any
-    const tagName = typeof node.tagName === 'string' ? node.tagName.toLowerCase() : ''
-    if (!tagName) return
+  const stripped = findAll(element => STRIPPED_TEXT_TAGS.has(element.name), svg.children)
+  for (const element of stripped) removeElement(element)
 
+  for (const element of findAll(() => true, [svg])) {
+    for (const child of element.children.filter(node => node.type === 'comment')) {
+      removeElement(child)
+    }
+
+    const tagName = element.name.toLowerCase()
     if (!SAFE_SVG_TAGS.has(tagName)) {
       throw new IconLibraryError(`SVG icon uploads cannot include <${tagName}> elements`)
     }
 
-    for (const [name, rawValue] of Object.entries((node.attribs ?? {}) as Record<string, string>)) {
+    for (const [name, value] of Object.entries(element.attribs)) {
       const attrName = name.toLowerCase()
-      const attrValue = String(rawValue).trim()
 
       if (attrName.startsWith('on')) {
         throw new IconLibraryError('SVG icon uploads cannot include event handler attributes')
       }
 
-      if (attrName === 'style') {
-        $(element).removeAttr(name)
-        continue
-      }
-
       if (!SAFE_SVG_ATTRIBUTES.has(attrName)) {
-        $(element).removeAttr(name)
+        delete element.attribs[name]
         continue
       }
 
@@ -180,11 +176,11 @@ export function sanitizeIconSvg(svgText: string) {
         continue
       }
 
-      assertSafeAttributeValue(attrName, attrValue)
+      assertSafeAttributeValue(attrName, value)
     }
-  })
+  }
 
-  const serialized = $.xml(svg)
+  const serialized = render(svg, { xmlMode: true })
   if (!serialized.includes('<svg')) {
     throw new IconLibraryError('SVG icon uploads could not be sanitized')
   }
@@ -229,23 +225,11 @@ function isExplicitPaint(value: string) {
   return true
 }
 
-function svgHasExplicitPaint($: ReturnType<typeof load>) {
-  let hasExplicitPaint = false
-
-  $('*').each((_, element) => {
-    if (hasExplicitPaint) return
-    const node = element as any
-    const attrs = (node.attribs ?? {}) as Record<string, string>
-    for (const attrName of PAINT_ATTRIBUTES) {
-      const value = attrs[attrName]
-      if (typeof value === 'string' && isExplicitPaint(value)) {
-        hasExplicitPaint = true
-        return
-      }
-    }
-  })
-
-  return hasExplicitPaint
+function svgHasExplicitPaint(elements: Element[]): boolean {
+  return elements.some(({ attribs }) => PAINT_ATTRIBUTES.some(name => {
+    const value = attribs[name]
+    return typeof value === 'string' && isExplicitPaint(value)
+  }))
 }
 
 export function applySvgPaintColor(
@@ -256,44 +240,34 @@ export function applySvgPaintColor(
   const normalizedColor = normalizeIconHexColor(color)
   if (!normalizedColor) return svgText
 
-  const $ = load(svgText, { xmlMode: true })
-  const svg = $('svg').first()
-  if (svg.length === 0) return svgText
+  const document = parseDocument(svgText, { xmlMode: true })
+  const elements = findAll(() => true, document.children)
+  const svg = elements.find(element => element.name === 'svg')
+  if (!svg) return svgText
 
-  if (!options.force && svgHasExplicitPaint($)) {
+  if (!options.force && svgHasExplicitPaint(elements)) {
     return svgText
   }
 
   let hasFillPaint = false
   let hasStrokePaint = false
-  $('*').each((_, element) => {
-    const node = element as any
-    const attrs = (node.attribs ?? {}) as Record<string, string>
-    if (typeof attrs.fill === 'string' && !isNonePaint(attrs.fill)) hasFillPaint = true
-    if (typeof attrs.stroke === 'string' && !isNonePaint(attrs.stroke)) hasStrokePaint = true
-  })
-
-  $('*').each((_, element) => {
-    const node = element as any
-    const attrs = (node.attribs ?? {}) as Record<string, string>
+  for (const { attribs } of elements) {
+    if (typeof attribs.fill === 'string' && !isNonePaint(attribs.fill)) hasFillPaint = true
+    if (typeof attribs.stroke === 'string' && !isNonePaint(attribs.stroke)) hasStrokePaint = true
 
     for (const attrName of PAINT_ATTRIBUTES) {
-      const value = attrs[attrName]
-      if (typeof value !== 'string') continue
-
-      if (isNonePaint(value)) continue
+      const value = attribs[attrName]
+      if (typeof value !== 'string' || isNonePaint(value)) continue
       if (options.force || isCurrentColorPaint(value)) {
-        $(element).attr(attrName, normalizedColor)
+        attribs[attrName] = normalizedColor
       }
     }
-  })
-
-  const rootNode = svg.get(0) as any
-  const rootAttrs = (rootNode?.attribs ?? {}) as Record<string, string>
-  const rootFill = rootAttrs.fill
-  if ((!rootFill || isCurrentColorPaint(rootFill)) && (hasFillPaint || !hasStrokePaint)) {
-    svg.attr('fill', normalizedColor)
   }
 
-  return $.xml(svg)
+  const rootFill = svg.attribs.fill
+  if ((!rootFill || isCurrentColorPaint(rootFill)) && (hasFillPaint || !hasStrokePaint)) {
+    svg.attribs.fill = normalizedColor
+  }
+
+  return render(svg, { xmlMode: true })
 }

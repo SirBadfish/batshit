@@ -13,6 +13,27 @@ const payload = {
 
 const scriptWrapped = `<cool_tool data-zip-id="zip-1" data-zip-type="cool_tool"><script type="application/json" class="cool-tool-payload">${JSON.stringify(payload)}<\/script></cool_tool>`
 
+describe('structured reply text serialization', () => {
+  it.each(['terminal', 'diff', 'file'])('preserves exact escaped text in <%s>', tag => {
+    const body = `$ echo À café — ✅ 😀 'single' &nbsp;\u00a0 &amp;lt; &amp;quot; &amp;#192; ` +
+      `<noscript>À 'ü'</noscript><svg><text title="À">é</text></svg><script>&#192;</script>`
+    const segments = parseMessageContent(`<${tag}>${body}</${tag}>`, 'assistant')
+    expect(segments).toMatchObject([{
+      type: tag,
+      content: `&#x24; echo &#xc0; caf&#xe9; &#x2014; &#x2705; &#x1f600; &apos;single&apos; ` +
+        `&#xa0;&#xa0; &lt; &quot; &#192; <noscript>À 'ü'</noscript>` +
+        `<svg><text title="&#xc0;">&#xe9;</text></svg><script>&#192;</script>`
+    }])
+  })
+
+  it.each(['terminal', 'diff', 'file'])('keeps escaped markup inert in <%s>', tag => {
+    const body = '&amp;lt;img src=&amp;quot;example&amp;quot;&amp;gt;&lt;br&gt;<br>after'
+    expect(parseMessageContent(`<${tag}>${body}</${tag}>`, 'assistant')).toMatchObject([{
+      type: tag, content: '&lt;img src=&quot;example&quot;&gt;<br>\nafter'
+    }])
+  })
+})
+
 describe('messageFormatter – cool_tool payloads', () => {
   it('parses inline JSON script payloads into cool_tool segments', () => {
     const segments = parseMessageContent(scriptWrapped, 'assistant')
@@ -65,6 +86,16 @@ describe('messageFormatter – cool_tool payloads', () => {
     const firstTextIndex = segments.findIndex((segment) => segment.type === 'text')
     expect(firstTextIndex).toBeGreaterThanOrEqual(0)
     expect(segments[firstTextIndex]?.content).toBe('Done.')
+  })
+
+  it('reads a custom image’s body as the address and keeps its decoded attributes', () => {
+    const segments = parseMessageContent(
+      '<image alt="A &amp; B">https://example.com/picture.png?first=1&amp;next=2</image>',
+      'assistant'
+    )
+    expect(segments).toEqual([expect.objectContaining({
+      type: 'image', alt: 'A & B', src: 'https://example.com/picture.png?first=1&next=2'
+    })])
   })
 
   it('keeps trailing text after cool_tool zip refs in order', () => {

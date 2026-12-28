@@ -12,7 +12,7 @@ import {
   type ApiUtilityScope, type ApiUtilityInvocation
 } from './apiUtilityRuntime'
 import { API_UTILITY_CONTROL_IDS, formatApiSkillReadMore, isApiUtilityControlId } from '$lib/utils/apiUtilityControls'
-import { load as loadHtml } from 'cheerio'
+import { readVoiceHtml as loadHtml } from './builtinVoiceCatalogHtml'
 import { spawn } from 'node:child_process'
 import { assertAgentBrowserTestShell, spawnAgentBrowserCliProcess } from './agentBrowserCliProcess'
 import { createHash, randomUUID } from 'node:crypto'
@@ -8667,12 +8667,12 @@ async function nativeWebSearchDuckDuckGo(input: {
     const $ = loadHtml(html)
     const results: Array<{ title: string; url: string; snippet: string }> = []
 
-    $('.result').each((index, element) => {
+    $('.result').toArray().forEach((element, index) => {
       if (results.length >= input.maxResults) return
       if (index > 50) return
 
       const link = $(element).find('.result__a').first()
-      const rawHref = link.attr('href') || ''
+      const rawHref = link.toArray()[0]?.attribs.href || ''
       const title = link.text().trim()
       const snippet = $(element).find('.result__snippet').first().text().trim()
 

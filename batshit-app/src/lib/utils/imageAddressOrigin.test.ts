@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio'
+import { parseReplyTag } from './messageFormatter'
 import { describe, expect, it } from 'vitest'
 import {
   buildImageAddressRecord,
@@ -16,10 +16,9 @@ import {
   type BuildImageAddressRecordOptions
 } from './imageAddressOrigin'
 
-/** The reply parser's own decoding of an attribute value (Cheerio, as `messageFormatter.ts` loads it). */
+/** The reply parser's decoding of an attribute value. */
 function decodeAsAttribute(token: string): string {
-  const $ = cheerio.load(`<root><img src="${token}"></root>`, { xml: { xmlMode: false, decodeEntities: true } })
-  return $('img').attr('src') ?? ''
+  return parseReplyTag(`<img src="${token}">`, 'img')?.attribs.src ?? ''
 }
 
 const API = { complete: true, decode: decodeAsAttribute } satisfies BuildImageAddressRecordOptions

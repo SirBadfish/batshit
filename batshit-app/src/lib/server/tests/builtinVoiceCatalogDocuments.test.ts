@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { load } from 'cheerio'
+import { readVoiceHtml } from '../services/builtinVoiceCatalogHtml'
 import { inspectVoiceOperationContract } from '../services/builtinVoiceCatalogContract'
 import { inspectCartesiaVoiceDocument, inspectMistralVoiceApi, parseVoiceYaml, voiceSourceTable, voiceSourceHtmlProjection } from '../services/builtinVoiceCatalogDocuments'
 import { speechSourceScopeFingerprints } from '../services/builtinVoiceCatalogSpeechSources'
@@ -16,11 +16,20 @@ function api() {
   } } }
 }
 describe('finite official voice documents', () => {
+  it('reads a page with two low surrogates in a row with the patched parse5 (BL-7470)', () => {
+    expect(readVoiceHtml('<main>a\udc00\udc00b</main>')('main').text()).toBe('a\udc00\udc00b')
+  })
+  it('keeps HTML5 table repair and scope order in voice document selectors', () => {
+    const query = readVoiceHtml('<main><h2>Models</h2><p>One &amp; two</p><table><tr><td>Third</td></tr></table><!-- divider --><h2>Other</h2><p>Outside</p></main>')
+    const scope = query('h2').first().nextUntil('h2')
+    expect(scope.toArray().map(node => node.name)).toEqual(['p', 'table'])
+    expect(scope.filter('p').add(scope.find('tbody > tr > td')).text()).toBe('One & twoThird')
+    expect(scope.find('td').parent('tr').children('td').text()).toBe('Third')
+  })
   it('keeps nested HTML and Markdown structure in selected-scope projections', () => {
-    const html = load('<main><section><p>input</p><div><p>text</p></div></section></main>')
-    const before = voiceSourceHtmlProjection(html('section').toArray())
-    html('div p').unwrap()
-    expect(voiceSourceHtmlProjection(html('section').toArray())).not.toBe(before)
+    const nested = readVoiceHtml('<main><section><p>input</p><div><p>text</p></div></section></main>')
+    const flat = readVoiceHtml('<main><section><p>input</p><p>text</p></section></main>')
+    expect(voiceSourceHtmlProjection(nested('section').toArray())).not.toBe(voiceSourceHtmlProjection(flat('section').toArray()))
     const doc = '## Request and response\n\nRequest\n\n## API reference\n\n- `audioConfig`\n  - `audioEncoding`\n'
     expect(speechSourceScopeFingerprints({ inworldSpeech: doc }).inworldApi).not.toBe(speechSourceScopeFingerprints({ inworldSpeech: doc.replace('  - `audioEncoding`', '- `audioEncoding`') }).inworldApi)
     expect(speechSourceScopeFingerprints({ inworldSpeech: doc }).inworldApi).not.toBe(speechSourceScopeFingerprints({ inworldSpeech: doc.replace('  - `audioEncoding`', '\t - `audioEncoding`') }).inworldApi)
