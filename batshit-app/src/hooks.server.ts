@@ -319,8 +319,11 @@ const hostedVercelAppGuardHandler: Handle = async ({ event, resolve }) => {
 }
 
 // Rate limiting handler
-const rateLimitHandler: Handle = async ({ event, resolve }) => {
-  const path = event.url.pathname;
+export const rateLimitHandler: Handle = async ({ event, resolve }) => {
+  // BL-9323: Kit decodes the address before it picks the route, and `event.url` keeps the written spelling.
+  // Count by the route that will run, so every spelling of an address shares one count.
+  // An address that no route answers has no id and counts by its written path.
+  const path = event.route?.id ?? event.url.pathname;
   const rateLimitingDisabled = env.BATSHIT_DISABLE_API_RATE_LIMITS === '1'
   const isAuthenticatedUser = Boolean(event.locals.user?.id)
 
