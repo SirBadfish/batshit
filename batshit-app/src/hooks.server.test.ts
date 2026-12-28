@@ -1,9 +1,11 @@
+import { existsSync, readdirSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { env } from '$env/dynamic/private'
-import { armBackgroundSchedulers, assertInternalServiceTokenConfigured } from './hooks.server'
+import { armBackgroundSchedulers, assertInternalServiceTokenConfigured, rateLimitHandler } from './hooks.server'
 
 // SA-139: importing the hooks arms the Claude plan run lifecycle (boot sweep of /tmp, shutdown task).
 vi.mock('$lib/server/services/claudePlanRunRegistry', () => ({ armClaudePlanRunLifecycle: vi.fn() }))
@@ -195,5 +197,112 @@ describe('Docker stops its host voice engines from the moment the server starts 
       operator.closeAllConnections()
       await new Promise<void>((resolve) => operator.close(() => resolve()))
     }
+  })
+})
+
+// Kit picks the route from the DECODED address and hands the hook the address as it was written.
+// The counters must follow the route that runs, however its address is spelled.
+describe('BL-9323: the Login and API counters count the route that runs', () => {
+  const originalEnv = { ...env }
+
+  function call(address: string, client: string, options: {
+    routeId: string | null
+    method?: string
+    user?: { id: string }
+    headers?: Record<string, string>
+  }) {
+    const url = new URL(`http://127.0.0.1:5621${address}`)
+    const event = {
+      url,
+      route: { id: options.routeId },
+      request: new Request(url, { method: options.method ?? 'POST', headers: options.headers }),
+      locals: { user: options.user ?? null },
+      getClientAddress: () => client
+    } as any
+    return rateLimitHandler({ event, resolve: async () => new Response('ran') })
+  }
+
+  async function statuses(count: number, send: () => Response | Promise<Response>) {
+    const seen: number[] = []
+    for (let i = 0; i < count; i += 1) seen.push((await send()).status)
+    return seen
+  }
+
+  beforeEach(() => {
+    // The ceilings below are the production ones (dev is false in this file): 100 and 1,000 an hour.
+    restoreEnv({ ...originalEnv, BATSHIT_DISABLE_API_RATE_LIMITS: undefined })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    restoreEnv(originalEnv)
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['/login?/login', '/login', '192.0.2.1'],
+    ['/%6cogin?/login', '/login', '192.0.2.2'],
+    ['/%6Cogin?/login', '/login', '192.0.2.3'],
+    ['/setup?/setup', '/setup', '192.0.2.4'],
+    ['/%73etup?/setup', '/setup', '192.0.2.5']
+  ])('admits 100 posts to %s and refuses the 101st', async (address, routeId, client) => {
+    const seen = await statuses(101, () => call(address, client, { routeId }))
+    expect(seen.slice(0, 100).every((status) => status === 200)).toBe(true)
+    expect(seen[100]).toBe(429)
+  })
+
+  it('keeps one count for every spelling of the Login address', async () => {
+    const plain = await statuses(60, () => call('/login?/login', '192.0.2.10', { routeId: '/login' }))
+    const encoded = await statuses(41, () => call('/%6cogin?/login', '192.0.2.10', { routeId: '/login' }))
+    expect([...plain, ...encoded].filter((status) => status === 200)).toHaveLength(100)
+    expect(encoded[40]).toBe(429)
+  })
+
+  it('admits 1,000 signed-out API calls in either spelling and refuses the next one', async () => {
+    const send = (address: string) => () => call(address, '192.0.2.20', { routeId: '/api/wake/[hookId]' })
+    expect((await statuses(500, send('/api/wake/x1'))).every((status) => status === 200)).toBe(true)
+    expect((await statuses(500, send('/%61pi/wake/x1'))).every((status) => status === 200)).toBe(true)
+    expect((await send('/%61pi/wake/x1')()).status).toBe(429)
+    expect((await send('/api/wake/x1')()).status).toBe(429)
+  })
+
+  it('still counts an API address that no route answers', async () => {
+    const seen = await statuses(1001, () => call('/api/not-a-route', '192.0.2.21', { routeId: null }))
+    expect(seen[999]).toBe(200)
+    expect(seen[1000]).toBe(429)
+  })
+
+  it('still counts nothing for the live stream, a signed-in call, a trusted own call, the Login page itself and the chat page', async () => {
+    env.BATSHIT_TOKEN = 'limiter-test-service-token'
+    const free: Array<[string, Parameters<typeof call>[2]]> = [
+      ['/api/sse', { routeId: '/api/sse', method: 'GET' }],
+      ['/api/sessions', { routeId: '/api/sessions', user: { id: 'user-1' } }],
+      ['/api/sessions', {
+        routeId: '/api/sessions',
+        headers: { 'x-internal-api-request': '1', 'x-batshit-service-token': 'limiter-test-service-token' }
+      }],
+      ['/login', { routeId: '/login', method: 'GET' }],
+      ['/', { routeId: '/', method: 'GET' }]
+    ]
+    for (const [index, [address, options]] of free.entries()) {
+      const seen = await statuses(1001, () => call(address, `192.0.2.${30 + index}`, options))
+      expect(seen.every((status) => status === 200), address).toBe(true)
+    }
+  })
+
+  // The counters compare route ids with the plain addresses /login, /setup and /api/... So these must stay plain first
+  // folders: (auth)/login, [[lang]]/login, [page] or [x+6c]ogin would answer /login under another id, and nobody would count it.
+  it('has no route folder that could answer Login, setup or the API under another id', () => {
+    const routes = join(process.cwd(), 'src/routes')
+    const folders = (path: string, recursive: boolean) =>
+      readdirSync(path, { recursive, withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
+    const all = folders(routes, true)
+    expect(all.length).toBeGreaterThan(100)
+    expect(all.filter((name) => name.startsWith('(') || name.includes('[x+') || name.includes('[u+'))).toEqual([])
+    const first = folders(routes, false)
+    expect(first).toEqual(expect.arrayContaining(['login', 'setup', 'api']))
+    expect([...first, ...folders(join(routes, 'api'), false)].filter((name) => name.includes('['))).toEqual([])
+    // A page moved below, such as setup/[[step]], would answer /setup under that longer id.
+    expect(existsSync(join(routes, 'login/+page.server.ts'))).toBe(true)
+    expect(existsSync(join(routes, 'setup/+page.server.ts'))).toBe(true)
   })
 })
