@@ -35,7 +35,7 @@
     "cross-spawn": "7.1.1",
     "@electron/asar": {
       "glob": "^14.0.6",
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.31"
     }
   }
 }

@@ -147,11 +147,11 @@
 		"@vercel/nft": {
 			"glob": {
 				".": "^14.0.3",
-				"minimatch": "^11.0.8"
+				"minimatch": "^11.0.31"
 			}
 		},
 		"@mapbox/node-pre-gyp": {
-			"tar": "8.0.2"
+			"tar": "8.1.9"
 		},
 		"bits-ui": {
 			"runed": "^0.38.0"
